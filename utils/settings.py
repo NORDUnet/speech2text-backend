@@ -106,6 +106,7 @@ class Settings(BaseSettings):
         "Russian",
         "Ukrainian",
         "Icelandic",
+        "Northern Sami",
     ]
 
     # Crypto configuration.
