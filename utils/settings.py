@@ -51,6 +51,7 @@ class Settings(BaseSettings):
     API_VERSION: str = "1.1.0"
     API_WORKER_CLIENT_DN: str = "CN=TranscriberWorker,O=SUNET,ST=Stockholm,C=SE"
     API_KALTURA_CLIENT_DN: str = "CN=KalturaAdaptor,O=SUNET,ST=Stockholm,C=SE"
+    API_SIKT_AI_CLIENT_DN: str = ""
     API_CLIENT_VERIFICATION_ENABLED: bool = True
     API_CLIENT_VERIFICATION_HEADER: str = "x-client-legacy"
     API_PRIVATE_KEY_PASSWORD: str = ""

@@ -23,7 +23,11 @@ from utils.settings import get_settings
 settings = get_settings()
 log = get_logger()
 
-dn_list = [settings.API_WORKER_CLIENT_DN, settings.API_KALTURA_CLIENT_DN]
+dn_list = [
+    settings.API_WORKER_CLIENT_DN,
+    settings.API_KALTURA_CLIENT_DN,
+    settings.API_SIKT_AI_CLIENT_DN,
+]
 
 
 def verify_client_dn(

@@ -60,6 +60,7 @@ API_CLIENT_VERIFICATION_ENABLED=True
 API_CLIENT_VERIFICATION_HEADER="x-client-legacy"
 API_WORKER_CLIENT_DN=<Your worker client DN>
 API_KALTURA_CLIENT_DN=<Your Kaltura client DN>
+API_SIKT_AI_CLIENT_DN=<Your Sikt AI client DN>
 API_PRIVATE_KEY_PASSWORD=<Your private key password>
 
 # SMTP configuration
