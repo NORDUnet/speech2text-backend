@@ -487,7 +487,8 @@ class User(SQLModel, table=True):
         description="User's email address",
     )
     notifications: Optional[str] = Field(
-        default=None,
+        # Deletion warnings are on by default; users can turn them off in settings.
+        default="deletion",
         description="User's notification preferences",
     )
     default_transcription_language: Optional[str] = Field(
