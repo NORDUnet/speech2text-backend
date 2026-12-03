@@ -68,6 +68,11 @@ async def user_create(
     if not user_id or not realm:
         raise ValueError("user_id and realm must be provided")
 
+    # Users are looked up by username too, so an empty one would match every
+    # other user without a username.
+    if not username or not username.strip():
+        raise ValueError("username must be provided")
+
     async with get_async_session() as session:
         result = await session.execute(
             select(User).where((User.user_id == user_id) | (User.username == username))

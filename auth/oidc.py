@@ -106,6 +106,62 @@ class UnauthenticatedError(HTTPException):
         super().__init__(status_code=401, detail="You are not authenticated: " + error)
 
 
+MISSING_USERNAME_MESSAGE = (
+    "Your organisation did not send a username for your account, so you cannot "
+    "be logged in. Please contact your local support."
+)
+
+
+class MissingUsernameError(HTTPException):
+    """
+    Raised when a verified token has no usable username (preferred_username).
+
+    Users are looked up by username as well as by user ID, so an empty username
+    must never reach user_create: every user without one would share a row.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(status_code=403, detail=MISSING_USERNAME_MESSAGE)
+
+
+def identity_from_token(decoded_jwt: dict) -> tuple[str, str]:
+    """
+    Get the username and realm from a verified token.
+
+    The username is the preferred_username claim. The realm is the realm claim
+    (schacHomeOrganization, mapped by Keycloak) or, without one, the domain of
+    the username.
+
+    Parameters:
+        decoded_jwt (dict): The verified token payload.
+
+    Returns:
+        tuple[str, str]: The username and the realm.
+
+    Raises:
+        MissingUsernameError: If the token has no username.
+    """
+
+    username = decoded_jwt.get("preferred_username") or ""
+
+    if not username.strip():
+        log.warning(
+            f"[realm] login refused, no username in token: "
+            f"sub={decoded_jwt.get('sub')!r} iss={decoded_jwt.get('iss')!r} "
+            f"claims={sorted(decoded_jwt)}"
+        )
+        raise MissingUsernameError()
+
+    realm_claim = decoded_jwt.get("realm")
+    realm = realm_claim or (username.split("@")[-1] if "@" in username else "")
+    log.info(
+        f"[realm] user={username} claim={realm_claim!r} chosen={realm!r} "
+        f"source={'schac-claim' if realm_claim else 'email-fallback'}"
+    )
+
+    return username, realm
+
+
 class RefreshToken(BaseModel):
     """
     Refresh token model.
@@ -185,13 +241,7 @@ async def verify_user(request: Request, admin: Optional[bool] = False) -> str:
 
     # Create or update the user in the database
     user_id = decoded_jwt["sub"]
-    username = decoded_jwt.get("preferred_username")
-    realm_claim = decoded_jwt.get("realm")
-    realm = realm_claim or (username.split("@")[-1] if "@" in username else "")
-    log.info(
-        f"[realm] user={username} claim={realm_claim!r} chosen={realm!r} "
-        f"source={'schac-claim' if realm_claim else 'email-fallback'}"
-    )
+    username, realm = identity_from_token(decoded_jwt)
 
     user = await user_create(
         username=username,
