@@ -20,6 +20,8 @@ import os
 import httpx
 import tempfile
 
+from html import escape
+
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -30,7 +32,14 @@ from fastapi_utils.tasks import repeat_every
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.formparsers import MultiPartParser
 
-from auth.oidc import RefreshToken, oauth, verify_token
+from auth.oidc import (
+    MISSING_USERNAME_MESSAGE,
+    MissingUsernameError,
+    RefreshToken,
+    identity_from_token,
+    oauth,
+    verify_token,
+)
 from db.analytics import log_page_view
 from db.onboarding_attributes import seed_default_attributes
 from db.job import job_cleanup
@@ -297,6 +306,23 @@ async def create_api_user() -> None:
         )
 
 
+def missing_username_page() -> str:
+    """
+    Plain page shown when a login is refused because the token has no username.
+    """
+
+    return (
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+        "<title>Login not possible</title></head>"
+        "<body style=\"font-family: sans-serif; max-width: 36rem; margin: 4rem auto; padding: 0 1rem;\">"
+        "<h1 style=\"font-size: 1.4rem;\">Login not possible</h1>"
+        f"<p>{escape(MISSING_USERNAME_MESSAGE)}</p>"
+        f"<p><a href=\"{escape(settings.OIDC_FRONTEND_URI or '/', quote=True)}\">Back to the start page</a></p>"
+        "</body></html>"
+    )
+
+
 @app.get("/api/auth")
 async def auth(request: Request):
     """
@@ -322,14 +348,8 @@ async def auth(request: Request):
     # Evaluate attribute-based onboarding rules at login time
     try:
         decoded_jwt = await verify_token(id_token=token["access_token"])
-        username = decoded_jwt.get("preferred_username", "")
-        realm_claim = decoded_jwt.get("realm")
-        realm = realm_claim or (username.split("@")[-1] if "@" in username else "")
-        log.info(
-            f"[realm] user={username} claim={realm_claim!r} chosen={realm!r} "
-            f"source={'schac-claim' if realm_claim else 'email-fallback'}"
-        )
-        
+        username, realm = identity_from_token(decoded_jwt)
+
         user = await user_create(
             username=username,
             realm=realm,
@@ -348,6 +368,12 @@ async def auth(request: Request):
         # notifications for every login.
         if user.get("created") and not actions.get("activate"):
             await notify_new_user_created(user)
+    except MissingUsernameError:
+        # Refuse the login outright: sending the user on would only show
+        # "Account pending activation" in the UI.
+        request.session.pop("id_token", None)
+        request.session.pop("refresh_token", None)
+        return HTMLResponse(missing_username_page(), status_code=403)
     except Exception as e:
         log.warning(f"Rule evaluation at login failed: {e}", exc_info=True)
 
