@@ -33,8 +33,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from starlette.formparsers import MultiPartParser
 
 from auth.oidc import (
-    MISSING_USERNAME_MESSAGE,
-    MissingUsernameError,
+    LoginRefusedError,
     RefreshToken,
     identity_from_token,
     oauth,
@@ -306,9 +305,10 @@ async def create_api_user() -> None:
         )
 
 
-def missing_username_page() -> str:
+def login_refused_page(message: str) -> str:
     """
-    Plain page shown when a login is refused because the token has no username.
+    Plain page shown when a login is refused, e.g. because the token has no
+    username or no realm.
     """
 
     return (
@@ -317,7 +317,7 @@ def missing_username_page() -> str:
         "<title>Login not possible</title></head>"
         "<body style=\"font-family: sans-serif; max-width: 36rem; margin: 4rem auto; padding: 0 1rem;\">"
         "<h1 style=\"font-size: 1.4rem;\">Login not possible</h1>"
-        f"<p>{escape(MISSING_USERNAME_MESSAGE)}</p>"
+        f"<p>{escape(message)}</p>"
         f"<p><a href=\"{escape(settings.OIDC_FRONTEND_URI or '/', quote=True)}\">Back to the start page</a></p>"
         "</body></html>"
     )
@@ -368,12 +368,12 @@ async def auth(request: Request):
         # notifications for every login.
         if user.get("created") and not actions.get("activate"):
             await notify_new_user_created(user)
-    except MissingUsernameError:
+    except LoginRefusedError as refused:
         # Refuse the login outright: sending the user on would only show
         # "Account pending activation" in the UI.
         request.session.pop("id_token", None)
         request.session.pop("refresh_token", None)
-        return HTMLResponse(missing_username_page(), status_code=403)
+        return HTMLResponse(login_refused_page(refused.detail), status_code=403)
     except Exception as e:
         log.warning(f"Rule evaluation at login failed: {e}", exc_info=True)
 

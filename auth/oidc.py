@@ -111,8 +111,23 @@ MISSING_USERNAME_MESSAGE = (
     "be logged in. Please contact your local support."
 )
 
+MISSING_REALM_MESSAGE = (
+    "Your organisation could not be determined from your login, so you cannot "
+    "be logged in. Please contact your local support."
+)
 
-class MissingUsernameError(HTTPException):
+
+class LoginRefusedError(HTTPException):
+    """
+    Raised when a verified token cannot be turned into a user safely.
+    The detail is a message that can be shown to the user.
+    """
+
+    def __init__(self, message: str) -> None:
+        super().__init__(status_code=403, detail=message)
+
+
+class MissingUsernameError(LoginRefusedError):
     """
     Raised when a verified token has no usable username (preferred_username).
 
@@ -121,7 +136,16 @@ class MissingUsernameError(HTTPException):
     """
 
     def __init__(self) -> None:
-        super().__init__(status_code=403, detail=MISSING_USERNAME_MESSAGE)
+        super().__init__(MISSING_USERNAME_MESSAGE)
+
+
+class MissingRealmError(LoginRefusedError):
+    """
+    Raised when neither the realm claim nor the username gives a realm.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(MISSING_REALM_MESSAGE)
 
 
 def identity_from_token(decoded_jwt: dict) -> tuple[str, str]:
@@ -140,12 +164,14 @@ def identity_from_token(decoded_jwt: dict) -> tuple[str, str]:
 
     Raises:
         MissingUsernameError: If the token has no username.
+        MissingRealmError: If no realm can be found.
     """
 
     username = decoded_jwt.get("preferred_username") or ""
 
     if not username.strip():
-        log.warning(
+        # Logged as an error so it is reported to GlitchTip.
+        log.error(
             f"[realm] login refused, no username in token: "
             f"sub={decoded_jwt.get('sub')!r} iss={decoded_jwt.get('iss')!r} "
             f"claims={sorted(decoded_jwt)}"
@@ -154,6 +180,16 @@ def identity_from_token(decoded_jwt: dict) -> tuple[str, str]:
 
     realm_claim = decoded_jwt.get("realm")
     realm = realm_claim or (username.split("@")[-1] if "@" in username else "")
+
+    if not realm.strip():
+        # Logged as an error so it is reported to GlitchTip.
+        log.error(
+            f"[realm] login refused, no realm claim and no domain in username: "
+            f"user={username!r} sub={decoded_jwt.get('sub')!r} "
+            f"iss={decoded_jwt.get('iss')!r} claims={sorted(decoded_jwt)}"
+        )
+        raise MissingRealmError()
+
     log.info(
         f"[realm] user={username} claim={realm_claim!r} chosen={realm!r} "
         f"source={'schac-claim' if realm_claim else 'email-fallback'}"

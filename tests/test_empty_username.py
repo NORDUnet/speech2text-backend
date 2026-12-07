@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, patch
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from auth import oidc
-from auth.oidc import MissingUsernameError, identity_from_token
+from auth.oidc import MissingRealmError, MissingUsernameError, identity_from_token
 from db import user as db
 from db.models import User
 
@@ -34,6 +34,28 @@ class IdentityFromToken(unittest.TestCase):
             identity_from_token(token(preferred_username="a@aarch.dk")),
             ("a@aarch.dk", "aarch.dk"),
         )
+
+    def test_no_realm_claim_and_no_domain_is_refused(self):
+        for claims in (
+            {"preferred_username": "abc123"},
+            {"preferred_username": "abc123@"},
+            {"preferred_username": "abc123", "realm": ""},
+            {"preferred_username": "abc123", "realm": "  "},
+        ):
+            with self.subTest(claims=claims), self.assertRaises(MissingRealmError) as raised:
+                identity_from_token(token(**claims))
+            self.assertEqual(raised.exception.status_code, 403)
+
+    def test_refusals_are_logged_as_errors_for_glitchtip(self):
+        for claims, error in (
+            ({"preferred_username": ""}, MissingUsernameError),
+            ({"preferred_username": "abc123"}, MissingRealmError),
+        ):
+            with self.subTest(claims=claims), patch.object(oidc, "log") as log:
+                with self.assertRaises(error):
+                    identity_from_token(token(**claims))
+                log.error.assert_called_once()
+                self.assertIn("login refused", log.error.call_args.args[0])
 
 
 class VerifyUser(unittest.IsolatedAsyncioTestCase):
