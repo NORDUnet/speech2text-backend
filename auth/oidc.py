@@ -192,7 +192,7 @@ def identity_from_token(decoded_jwt: dict) -> tuple[str, str]:
 
     log.info(
         f"[realm] user={username} claim={realm_claim!r} chosen={realm!r} "
-        f"source={'schac-claim' if realm_claim else 'email-fallback'}"
+        f"source={'schac-claim' if realm_claim else 'username-domain'}"
     )
 
     return username, realm
