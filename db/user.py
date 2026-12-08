@@ -47,6 +47,17 @@ settings = get_settings()
 log = get_logger()
 
 
+class UsernameTakenError(ValueError):
+    """
+    Raised when a new user_id arrives with a username another user already has.
+    """
+
+    def __init__(self, username: str, owner_user_id: str) -> None:
+        super().__init__(f"username {username!r} belongs to user_id {owner_user_id!r}")
+        self.username = username
+        self.owner_user_id = owner_user_id
+
+
 async def user_create(
     username: str,
     realm: str,
@@ -63,16 +74,30 @@ async def user_create(
 
     Returns:
         dict: The created user as a dictionary.
+
+    Raises:
+        UsernameTakenError: If user_id is new but the username is in use.
     """
 
     if not user_id or not realm:
         raise ValueError("user_id and realm must be provided")
 
+    # Admin tools find users by username, so it must be set and unique.
+    if not username or not username.strip():
+        raise ValueError("username must be provided")
+
     async with get_async_session() as session:
-        result = await session.execute(
-            select(User).where((User.user_id == user_id) | (User.username == username))
-        )
+        # Users are found by user_id (Keycloak's sub) only. The username can
+        # change and must never let one person into another person's account.
+        result = await session.execute(select(User).where(User.user_id == user_id))
         user = result.scalars().first()
+
+        if not user:
+            result = await session.execute(
+                select(User.user_id).where(User.username == username)
+            )
+            if (owner := result.scalars().first()) is not None:
+                raise UsernameTakenError(username, owner)
 
         if user:
             if email != "" and user.email == "":

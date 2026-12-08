@@ -18,7 +18,7 @@
 from authlib.integrations.starlette_client import OAuth
 from authlib.jose import jwt
 from datetime import datetime
-from db.user import user_create
+from db.user import UsernameTakenError, user_create
 from fastapi import HTTPException
 from fastapi import Request
 from pydantic import BaseModel
@@ -106,6 +106,147 @@ class UnauthenticatedError(HTTPException):
         super().__init__(status_code=401, detail="You are not authenticated: " + error)
 
 
+MISSING_USERNAME_MESSAGE = (
+    "Your organisation did not send a username for your account, so you cannot "
+    "be logged in. Please contact your local support."
+)
+
+MISSING_REALM_MESSAGE = (
+    "Your organisation could not be determined from your login, so you cannot "
+    "be logged in. Please contact your local support."
+)
+
+USERNAME_TAKEN_MESSAGE = (
+    "Your username already belongs to another account, so you cannot be "
+    "logged in. Please contact your local support."
+)
+
+
+class LoginRefusedError(HTTPException):
+    """
+    Raised when a verified token cannot be turned into a user safely.
+    The detail is a message that can be shown to the user.
+    """
+
+    def __init__(self, message: str) -> None:
+        super().__init__(status_code=403, detail=message)
+
+
+class MissingUsernameError(LoginRefusedError):
+    """
+    Raised when a verified token has no usable username (preferred_username).
+
+    Users are looked up by username as well as by user ID, so an empty username
+    must never reach user_create: every user without one would share a row.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(MISSING_USERNAME_MESSAGE)
+
+
+class MissingRealmError(LoginRefusedError):
+    """
+    Raised when neither the realm claim nor the username gives a realm.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(MISSING_REALM_MESSAGE)
+
+
+class UsernameTakenLoginError(LoginRefusedError):
+    """
+    Raised when a new Keycloak user (sub) has a username another user has.
+    An admin has to decide whether it is the same person.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(USERNAME_TAKEN_MESSAGE)
+
+
+def identity_from_token(decoded_jwt: dict) -> tuple[str, str]:
+    """
+    Get the username and realm from a verified token.
+
+    The username is the preferred_username claim. The realm is the realm claim
+    (schacHomeOrganization, mapped by Keycloak) or, without one, the domain of
+    the username.
+
+    Parameters:
+        decoded_jwt (dict): The verified token payload.
+
+    Returns:
+        tuple[str, str]: The username and the realm.
+
+    Raises:
+        MissingUsernameError: If the token has no username.
+        MissingRealmError: If no realm can be found.
+    """
+
+    username = decoded_jwt.get("preferred_username") or ""
+
+    if not username.strip():
+        # Logged as an error so it is reported to GlitchTip.
+        log.error(
+            f"[realm] login refused, no username in token: "
+            f"sub={decoded_jwt.get('sub')!r} iss={decoded_jwt.get('iss')!r} "
+            f"claims={sorted(decoded_jwt)}"
+        )
+        raise MissingUsernameError()
+
+    realm_claim = decoded_jwt.get("realm")
+    realm = realm_claim or (username.split("@")[-1] if "@" in username else "")
+
+    if not realm.strip():
+        # Logged as an error so it is reported to GlitchTip.
+        log.error(
+            f"[realm] login refused, no realm claim and no domain in username: "
+            f"user={username!r} sub={decoded_jwt.get('sub')!r} "
+            f"iss={decoded_jwt.get('iss')!r} claims={sorted(decoded_jwt)}"
+        )
+        raise MissingRealmError()
+
+    log.info(
+        f"[realm] user={username} claim={realm_claim!r} chosen={realm!r} "
+        f"source={'schac-claim' if realm_claim else 'username-domain'}"
+    )
+
+    return username, realm
+
+
+async def user_from_token(decoded_jwt: dict) -> dict:
+    """
+    Find or create the user for a verified token.
+
+    Parameters:
+        decoded_jwt (dict): The verified token payload.
+
+    Returns:
+        dict: The user, as returned by user_create.
+
+    Raises:
+        LoginRefusedError: If the token has no username or realm, or if the
+            username already belongs to another user.
+    """
+
+    username, realm = identity_from_token(decoded_jwt)
+
+    try:
+        return await user_create(
+            username=username,
+            realm=realm,
+            user_id=decoded_jwt["sub"],
+            email=decoded_jwt.get("email", ""),
+        )
+    except UsernameTakenError as taken:
+        # Logged as an error so it is reported to GlitchTip.
+        log.error(
+            f"[realm] login refused, username already belongs to another user: "
+            f"user={username!r} sub={decoded_jwt.get('sub')!r} "
+            f"owner_user_id={taken.owner_user_id!r} iss={decoded_jwt.get('iss')!r}"
+        )
+        raise UsernameTakenLoginError() from taken
+
+
 class RefreshToken(BaseModel):
     """
     Refresh token model.
@@ -185,20 +326,7 @@ async def verify_user(request: Request, admin: Optional[bool] = False) -> str:
 
     # Create or update the user in the database
     user_id = decoded_jwt["sub"]
-    username = decoded_jwt.get("preferred_username")
-    realm_claim = decoded_jwt.get("realm")
-    realm = realm_claim or (username.split("@")[-1] if "@" in username else "")
-    log.info(
-        f"[realm] user={username} claim={realm_claim!r} chosen={realm!r} "
-        f"source={'schac-claim' if realm_claim else 'email-fallback'}"
-    )
-
-    user = await user_create(
-        username=username,
-        realm=realm,
-        user_id=user_id,
-        email=decoded_jwt.get("email", ""),
-    )
+    user = await user_from_token(decoded_jwt)
 
     # Check if the user is active
     if not user["active"]:
