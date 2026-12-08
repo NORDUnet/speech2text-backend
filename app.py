@@ -35,7 +35,7 @@ from starlette.formparsers import MultiPartParser
 from auth.oidc import (
     LoginRefusedError,
     RefreshToken,
-    identity_from_token,
+    user_from_token,
     oauth,
     verify_token,
 )
@@ -348,14 +348,7 @@ async def auth(request: Request):
     # Evaluate attribute-based onboarding rules at login time
     try:
         decoded_jwt = await verify_token(id_token=token["access_token"])
-        username, realm = identity_from_token(decoded_jwt)
-
-        user = await user_create(
-            username=username,
-            realm=realm,
-            user_id=decoded_jwt["sub"],
-            email=decoded_jwt.get("email", ""),
-        )
+        user = await user_from_token(decoded_jwt)
         log.info(f"About to evaluate rules for user {user.get('user_id', '')}.")
         actions = await evaluate_rules(decoded_jwt, user)
         log.info(f"Rule evaluation result for user {user.get('user_id', '')}: {actions}")

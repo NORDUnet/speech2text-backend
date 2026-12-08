@@ -18,7 +18,7 @@
 from authlib.integrations.starlette_client import OAuth
 from authlib.jose import jwt
 from datetime import datetime
-from db.user import user_create
+from db.user import UsernameTakenError, user_create
 from fastapi import HTTPException
 from fastapi import Request
 from pydantic import BaseModel
@@ -116,6 +116,11 @@ MISSING_REALM_MESSAGE = (
     "be logged in. Please contact your local support."
 )
 
+USERNAME_TAKEN_MESSAGE = (
+    "Your username already belongs to another account, so you cannot be "
+    "logged in. Please contact your local support."
+)
+
 
 class LoginRefusedError(HTTPException):
     """
@@ -146,6 +151,16 @@ class MissingRealmError(LoginRefusedError):
 
     def __init__(self) -> None:
         super().__init__(MISSING_REALM_MESSAGE)
+
+
+class UsernameTakenLoginError(LoginRefusedError):
+    """
+    Raised when a new Keycloak user (sub) has a username another user has.
+    An admin has to decide whether it is the same person.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(USERNAME_TAKEN_MESSAGE)
 
 
 def identity_from_token(decoded_jwt: dict) -> tuple[str, str]:
@@ -196,6 +211,40 @@ def identity_from_token(decoded_jwt: dict) -> tuple[str, str]:
     )
 
     return username, realm
+
+
+async def user_from_token(decoded_jwt: dict) -> dict:
+    """
+    Find or create the user for a verified token.
+
+    Parameters:
+        decoded_jwt (dict): The verified token payload.
+
+    Returns:
+        dict: The user, as returned by user_create.
+
+    Raises:
+        LoginRefusedError: If the token has no username or realm, or if the
+            username already belongs to another user.
+    """
+
+    username, realm = identity_from_token(decoded_jwt)
+
+    try:
+        return await user_create(
+            username=username,
+            realm=realm,
+            user_id=decoded_jwt["sub"],
+            email=decoded_jwt.get("email", ""),
+        )
+    except UsernameTakenError as taken:
+        # Logged as an error so it is reported to GlitchTip.
+        log.error(
+            f"[realm] login refused, username already belongs to another user: "
+            f"user={username!r} sub={decoded_jwt.get('sub')!r} "
+            f"owner_user_id={taken.owner_user_id!r} iss={decoded_jwt.get('iss')!r}"
+        )
+        raise UsernameTakenLoginError() from taken
 
 
 class RefreshToken(BaseModel):
@@ -277,14 +326,7 @@ async def verify_user(request: Request, admin: Optional[bool] = False) -> str:
 
     # Create or update the user in the database
     user_id = decoded_jwt["sub"]
-    username, realm = identity_from_token(decoded_jwt)
-
-    user = await user_create(
-        username=username,
-        realm=realm,
-        user_id=user_id,
-        email=decoded_jwt.get("email", ""),
-    )
+    user = await user_from_token(decoded_jwt)
 
     # Check if the user is active
     if not user["active"]:
