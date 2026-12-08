@@ -6,9 +6,16 @@ from unittest.mock import AsyncMock, patch
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from auth import oidc
-from auth.oidc import MissingRealmError, MissingUsernameError, identity_from_token
+from auth.oidc import (
+    MissingRealmError,
+    MissingUsernameError,
+    UsernameTakenLoginError,
+    identity_from_token,
+    user_from_token,
+)
 from db import user as db
 from db.models import User
+from db.user import UsernameTakenError
 
 
 def token(**claims):
@@ -97,6 +104,39 @@ class UserCreate(unittest.IsolatedAsyncioTestCase):
             await db.user_create(username="", realm="via.dk", user_id="sub-2")
         async with db.get_async_session() as session:
             self.assertEqual((await session.execute(User.__table__.select())).all(), [])
+
+    async def users(self):
+        async with db.get_async_session() as session:
+            rows = (await session.execute(User.__table__.select())).all()
+        return sorted((r.user_id, r.username, r.realm) for r in rows)
+
+    async def test_new_sub_with_a_taken_username_is_refused(self):
+        await db.user_create(username="x@uni.dk", realm="uni.dk", user_id="sub-a")
+        with self.assertRaises(UsernameTakenError) as raised:
+            await db.user_create(username="x@uni.dk", realm="uni.dk", user_id="sub-b")
+        self.assertEqual(raised.exception.owner_user_id, "sub-a")
+        # Nothing created, and the owner's row is untouched.
+        self.assertEqual(await self.users(), [("sub-a", "x@uni.dk", "uni.dk")])
+
+    async def test_known_sub_is_found_even_if_the_username_changed(self):
+        await db.user_create(username="sfn@nordu.net", realm="nordu.net", user_id="sub-a")
+        again = await db.user_create(username="maptest@nordu.net", realm="nordu.net", user_id="sub-a")
+        self.assertFalse(again["created"])
+        self.assertEqual(await self.users(), [("sub-a", "sfn@nordu.net", "nordu.net")])
+
+    async def test_login_with_a_taken_username_is_refused_and_logged_as_error(self):
+        await db.user_create(username="x@uni.dk", realm="uni.dk", user_id="sub-a")
+        with patch.object(oidc, "log") as log, self.assertRaises(UsernameTakenLoginError) as raised:
+            await user_from_token(token(sub="sub-b", preferred_username="x@uni.dk", realm="uni.dk"))
+        self.assertEqual(raised.exception.status_code, 403)
+        log.error.assert_called_once()
+        self.assertIn("owner_user_id='sub-a'", log.error.call_args.args[0])
+
+    async def test_user_id_is_unique_in_the_database(self):
+        await db.user_create(username="a@uni.dk", realm="uni.dk", user_id="sub-a")
+        with self.assertRaises(Exception):
+            async with db.get_async_session() as session:
+                session.add(User(username="b@uni.dk", realm="uni.dk", user_id="sub-a", transcribed_seconds=0))
 
     async def test_normal_login_is_unchanged(self):
         first = await db.user_create(username="a@via.dk", realm="via.dk", user_id="sub-1", email="a@via.dk")

@@ -431,7 +431,8 @@ class User(SQLModel, table=True):
     user_id: str = Field(
         default=None,
         index=True,
-        description="User ID",
+        unique=True,
+        description="User ID (Keycloak's sub), the only key used to find a user",
     )
     username: str = Field(
         default=None,
